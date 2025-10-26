@@ -1,24 +1,48 @@
 /* eslint-disable @typescript-eslint/no-unused-vars */
 'use client';
 
-import React, { useCallback, useState, useMemo, useEffect, useRef } from 'react';
-import { useParams, useSearchParams } from 'next/navigation';
-import { FaExclamationTriangle, FaBookOpen, FaDownload, FaFileExport, FaHome, FaFolder, FaSync, FaChevronUp, FaChevronDown, FaTimes, FaComments } from 'react-icons/fa';
-import Link from 'next/link';
-import ThemeToggle from '@/components/theme-toggle';
-import Markdown from '@/components/Markdown';
 import Ask from '@/components/Ask';
+import Markdown from '@/components/Markdown';
 import ModelSelectionModal from '@/components/ModelSelectionModal';
+import ThemeToggle from '@/components/theme-toggle';
 import WikiTreeView from '@/components/WikiTreeView';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { RepoInfo } from '@/types/repoinfo';
-import { extractUrlDomain, extractUrlPath } from '@/utils/urlDecoder';
 import getRepoUrl from '@/utils/getRepoUrl';
-import { WikiStructure } from '@/types/wiki/wikistructure';
-import { WikiPage } from '@/types/wiki/wikipage';
-import WikiSection from '@/types/wiki/wikisection';
-import { RepoIcon } from '@/components/RepoIcon';
-import { SupportedPlatform } from '@/types/SupportedPlatform';
+import { extractUrlDomain, extractUrlPath } from '@/utils/urlDecoder';
+import Link from 'next/link';
+import { useParams, useSearchParams } from 'next/navigation';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FaBitbucket, FaBookOpen, FaComments, FaDownload, FaExclamationTriangle, FaFileExport, FaFolder, FaGithub, FaGitlab, FaHome, FaSync, FaTimes } from 'react-icons/fa';
+// Define the WikiSection and WikiStructure types directly in this file
+// since the imported types don't have the sections and rootSections properties
+interface WikiSection {
+  id: string;
+  title: string;
+  pages: string[];
+  subsections?: string[];
+}
+
+interface WikiPage {
+  id: string;
+  title: string;
+  content: string;
+  filePaths: string[];
+  importance: 'high' | 'medium' | 'low';
+  relatedPages: string[];
+  parentId?: string;
+  isSection?: boolean;
+  children?: string[];
+}
+
+interface WikiStructure {
+  id: string;
+  title: string;
+  description: string;
+  pages: WikiPage[];
+  sections: WikiSection[];
+  rootSections: string[];
+}
 
 // Add CSS styles for wiki with Japanese aesthetic
 const wikiStyles = `
@@ -81,6 +105,8 @@ const addTokensToRequestBody = (
   language: string = 'en',
   excludedDirs?: string,
   excludedFiles?: string,
+  includedDirs?: string,
+  includedFiles?: string
 ): void => {
   if (token !== '') {
     requestBody.token = token;
@@ -102,6 +128,13 @@ const addTokensToRequestBody = (
   if (excludedFiles) {
     requestBody.excluded_files = excludedFiles;
   }
+  if (includedDirs) {
+    requestBody.included_dirs = includedDirs;
+  }
+  if (includedFiles) {
+    requestBody.included_files = includedFiles;
+  }
+
 };
 
 const createGithubHeaders = (githubToken: string): HeadersInit => {
@@ -140,17 +173,6 @@ const createBitbucketHeaders = (bitbucketToken: string): HeadersInit => {
   return headers;
 };
 
-const createGiteaHeaders = (giteaToken: string): HeadersInit => {
-  const headers: HeadersInit = {
-    'Content-Type': 'application/json',
-    'accept': 'application/json',
-  };
-  if (giteaToken) {
-    headers['Authorization'] = `token ${giteaToken}`;
-  }
-
-  return headers;
-}
 
 export default function RepoWikiPage() {
   // Get route parameters and search params
@@ -163,7 +185,6 @@ export default function RepoWikiPage() {
 
   // Extract tokens from search params
   const token = searchParams.get('token') || '';
-  const repoType: SupportedPlatform | 'local' = (searchParams.get('type') as SupportedPlatform | 'local') || 'github';
   const localPath = searchParams.get('local_path') ? decodeURIComponent(searchParams.get('local_path') || '') : undefined;
   const repoUrl = searchParams.get('repo_url') ? decodeURIComponent(searchParams.get('repo_url') || '') : undefined;
   const providerParam = searchParams.get('provider') || '';
@@ -171,6 +192,22 @@ export default function RepoWikiPage() {
   const isCustomModelParam = searchParams.get('is_custom_model') === 'true';
   const customModelParam = searchParams.get('custom_model') || '';
   const language = searchParams.get('language') || 'en';
+  const repoHost = (() => {
+    if (!repoUrl) return '';
+    try {
+      return new URL(repoUrl).hostname.toLowerCase();
+    } catch (e) {
+      console.warn(`Invalid repoUrl provided: ${repoUrl}`);
+      return '';
+    }
+  })();
+  const repoType = repoHost?.includes('bitbucket')
+    ? 'bitbucket'
+    : repoHost?.includes('gitlab')
+      ? 'gitlab'
+      : repoHost?.includes('github')
+        ? 'github'
+        : searchParams.get('type') || 'github';
 
   // Import language context for translations
   const { messages } = useLanguage();
@@ -199,6 +236,9 @@ export default function RepoWikiPage() {
   const [exportError, setExportError] = useState<string | null>(null);
   const [originalMarkdown, setOriginalMarkdown] = useState<Record<string, string>>({});
   const [requestInProgress, setRequestInProgress] = useState(false);
+  const [currentToken, setCurrentToken] = useState(token); // Track current effective token
+  const [effectiveRepoInfo, setEffectiveRepoInfo] = useState(repoInfo); // Track effective repo info with cached data
+  const [embeddingError, setEmbeddingError] = useState(false);
 
   // Model selection state variables
   const [selectedProviderState, setSelectedProviderState] = useState(providerParam);
@@ -210,6 +250,11 @@ export default function RepoWikiPage() {
   const excludedFiles = searchParams.get('excluded_files') || '';
   const [modelExcludedDirs, setModelExcludedDirs] = useState(excludedDirs);
   const [modelExcludedFiles, setModelExcludedFiles] = useState(excludedFiles);
+  const includedDirs = searchParams.get('included_dirs') || '';
+  const includedFiles = searchParams.get('included_files') || '';
+  const [modelIncludedDirs, setModelIncludedDirs] = useState(includedDirs);
+  const [modelIncludedFiles, setModelIncludedFiles] = useState(includedFiles);
+
 
   // Wiki type state - default to comprehensive view
   const isComprehensiveParam = searchParams.get('comprehensive') !== 'false';
@@ -230,6 +275,48 @@ export default function RepoWikiPage() {
   const [isAskModalOpen, setIsAskModalOpen] = useState(false);
   const askComponentRef = useRef<{ clearConversation: () => void } | null>(null);
 
+  // Authentication state
+  const [authRequired, setAuthRequired] = useState<boolean>(false);
+  const [authCode, setAuthCode] = useState<string>('');
+  const [isAuthLoading, setIsAuthLoading] = useState<boolean>(true);
+
+  // Default branch state
+  const [defaultBranch, setDefaultBranch] = useState<string>('main');
+
+  // Helper function to generate proper repository file URLs
+  const generateFileUrl = useCallback((filePath: string): string => {
+    if (effectiveRepoInfo.type === 'local') {
+      // For local repositories, we can't generate web URLs
+      return filePath;
+    }
+
+    const repoUrl = effectiveRepoInfo.repoUrl;
+    if (!repoUrl) {
+      return filePath;
+    }
+
+    try {
+      const url = new URL(repoUrl);
+      const hostname = url.hostname;
+      
+      if (hostname === 'github.com' || hostname.includes('github')) {
+        // GitHub URL format: https://github.com/owner/repo/blob/branch/path
+        return `${repoUrl}/blob/${defaultBranch}/${filePath}`;
+      } else if (hostname === 'gitlab.com' || hostname.includes('gitlab')) {
+        // GitLab URL format: https://gitlab.com/owner/repo/-/blob/branch/path
+        return `${repoUrl}/-/blob/${defaultBranch}/${filePath}`;
+      } else if (hostname === 'bitbucket.org' || hostname.includes('bitbucket')) {
+        // Bitbucket URL format: https://bitbucket.org/owner/repo/src/branch/path
+        return `${repoUrl}/src/${defaultBranch}/${filePath}`;
+      }
+    } catch (error) {
+      console.warn('Error generating file URL:', error);
+    }
+
+    // Fallback to just the file path
+    return filePath;
+  }, [effectiveRepoInfo, defaultBranch]);
+
   // Memoize repo info to avoid triggering updates in callbacks
 
   // Add useEffect to handle scroll reset
@@ -240,6 +327,47 @@ export default function RepoWikiPage() {
       wikiContent.scrollTo({ top: 0, behavior: 'smooth' });
     }
   }, [currentPageId]);
+
+  // close the modal when escape is pressed
+  useEffect(() => {
+    const handleEsc = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsAskModalOpen(false);
+      }
+    };
+
+    if (isAskModalOpen) {
+      window.addEventListener('keydown', handleEsc);
+    }
+
+    // Cleanup on unmount or when modal closes
+    return () => {
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [isAskModalOpen]);
+
+  // Fetch authentication status on component mount
+  useEffect(() => {
+    const fetchAuthStatus = async () => {
+      try {
+        setIsAuthLoading(true);
+        const response = await fetch('/api/auth/status');
+        if (!response.ok) {
+          throw new Error(`HTTP error! status: ${response.status}`);
+        }
+        const data = await response.json();
+        setAuthRequired(data.auth_required);
+      } catch (err) {
+        console.error("Failed to fetch auth status:", err);
+        // Assuming auth is required if fetch fails to avoid blocking UI for safety
+        setAuthRequired(true);
+      } finally {
+        setIsAuthLoading(false);
+      }
+    };
+
+    fetchAuthStatus();
+  }, []);
 
   // Generate content for a wiki page
   const generatePageContent = useCallback(async (page: WikiPage, owner: string, repo: string) => {
@@ -285,10 +413,10 @@ export default function RepoWikiPage() {
         console.log(`Starting content generation for page: ${page.title}`);
 
         // Get repository URL
-        const repoUrl = getRepoUrl(repoInfo);
+        const repoUrl = getRepoUrl(effectiveRepoInfo);
 
         // Create the prompt content - simplified to avoid message dialogs
-        const promptContent =
+ const promptContent =
 `You are an expert technical writer and software architect.
 Your task is to generate a comprehensive and accurate technical wiki page in Markdown format about a specific feature, system, or module within a given software project.
 
@@ -302,9 +430,10 @@ Format it exactly like this:
 <details>
 <summary>Relevant source files</summary>
 
+Remember, do not provide any acknowledgements, disclaimers, apologies, or any other preface before the \`<details>\` block. JUST START with the \`<details>\` block.
 The following files were used as context for generating this wiki page:
 
-${filePaths.map(path => `- [${path}](${path})`).join('\n')}
+${filePaths.map(path => `- [${path}](${generateFileUrl(path)})`).join('\n')}
 <!-- Add additional relevant files if fewer than 5 were provided -->
 </details>
 
@@ -328,14 +457,31 @@ Based ONLY on the content of the \`[RELEVANT_SOURCE_FILES]\`:
        - Maximum node width should be 3-4 words
        - For sequence diagrams:
          - Start with "sequenceDiagram" directive on its own line
-         - Define ALL participants at the beginning
-         - Use descriptive but concise participant names
-         - Use the correct arrow types:
-           - ->> for request/asynchronous messages
-           - -->> for response messages
-           - -x for failed messages
-         - Include activation boxes using +/- notation
-         - Add notes for clarification using "Note over" or "Note right of"
+         - Define ALL participants at the beginning using "participant" keyword
+         - Optionally specify participant types: actor, boundary, control, entity, database, collections, queue
+         - Use descriptive but concise participant names, or use aliases: "participant A as Alice"
+         - Use the correct Mermaid arrow syntax (8 types available):
+           - -> solid line without arrow (rarely used)
+           - --> dotted line without arrow (rarely used)
+           - ->> solid line with arrowhead (most common for requests/calls)
+           - -->> dotted line with arrowhead (most common for responses/returns)
+           - ->x solid line with X at end (failed/error message)
+           - -->x dotted line with X at end (failed/error response)
+           - -) solid line with open arrow (async message, fire-and-forget)
+           - --) dotted line with open arrow (async response)
+           - Examples: A->>B: Request, B-->>A: Response, A->xB: Error, A-)B: Async event
+         - Use +/- suffix for activation boxes: A->>+B: Start (activates B), B-->>-A: End (deactivates B)
+         - Group related participants using "box": box GroupName ... end
+         - Use structural elements for complex flows:
+           - loop LoopText ... end (for iterations)
+           - alt ConditionText ... else ... end (for conditionals)
+           - opt OptionalText ... end (for optional flows)
+           - par ParallelText ... and ... end (for parallel actions)
+           - critical CriticalText ... option ... end (for critical regions)
+           - break BreakText ... end (for breaking flows/exceptions)
+         - Add notes for clarification: "Note over A,B: Description", "Note right of A: Detail"
+         - Use autonumber directive to add sequence numbers to messages
+         - NEVER use flowchart-style labels like A--|label|-->B. Always use a colon for labels: A->>B: My Label
 
 4.  **Tables:**
     *   Use Markdown tables to summarize information such as:
@@ -344,7 +490,7 @@ Based ONLY on the content of the \`[RELEVANT_SOURCE_FILES]\`:
         *   Configuration options, their types, and default values.
         *   Data model fields, types, constraints, and descriptions.
 
-5.  **Code Snippets:**
+5.  **Code Snippets (ENTIRELY OPTIONAL):**
     *   Include short, relevant code snippets (e.g., Python, Java, JavaScript, SQL, JSON, YAML) directly from the \`[RELEVANT_SOURCE_FILES]\` to illustrate key implementation details, data structures, or configurations.
     *   Ensure snippets are well-formatted within Markdown code blocks with appropriate language identifiers.
 
@@ -364,9 +510,14 @@ Based ONLY on the content of the \`[RELEVANT_SOURCE_FILES]\`:
 IMPORTANT: Generate the content in ${language === 'en' ? 'English' :
             language === 'ja' ? 'Japanese (日本語)' :
             language === 'zh' ? 'Mandarin Chinese (中文)' :
+            language === 'zh-tw' ? 'Traditional Chinese (繁體中文)' :
             language === 'es' ? 'Spanish (Español)' :
             language === 'kr' ? 'Korean (한국어)' :
-            language === 'vi' ? 'Vietnamese (Tiếng Việt)' : 'English'} language.
+            language === 'vi' ? 'Vietnamese (Tiếng Việt)' : 
+            language === "pt-br" ? "Brazilian Portuguese (Português Brasileiro)" :
+            language === "fr" ? "Français (French)" :
+            language === "ru" ? "Русский (Russian)" :
+            'English'} language.
 
 Remember:
 - Ground every claim in the provided source files.
@@ -378,7 +529,7 @@ Remember:
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const requestBody: Record<string, any> = {
           repo_url: repoUrl,
-          type: repoInfo.type,
+          type: effectiveRepoInfo.type,
           messages: [{
             role: 'user',
             content: promptContent
@@ -386,42 +537,108 @@ Remember:
         };
 
         // Add tokens if available
-        addTokensToRequestBody(requestBody, token, repoInfo.type, selectedProviderState, selectedModelState, isCustomSelectedModelState, customSelectedModelState, language, modelExcludedDirs, modelExcludedFiles);
+        addTokensToRequestBody(requestBody, currentToken, effectiveRepoInfo.type, selectedProviderState, selectedModelState, isCustomSelectedModelState, customSelectedModelState, language, modelExcludedDirs, modelExcludedFiles, modelIncludedDirs, modelIncludedFiles);
 
-        const response = await fetch(`/api/chat/stream`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(requestBody)
-        });
-
-        if (!response.ok) {
-          const errorText = await response.text().catch(() => 'No error details available');
-          console.error(`API error (${response.status}): ${errorText}`);
-          throw new Error(`Error generating page content: ${response.status} - ${response.statusText}`);
-        }
-
-        // Process the response
+        // Use WebSocket for communication
         let content = '';
-        const reader = response.body?.getReader();
-        const decoder = new TextDecoder();
-
-        if (!reader) {
-          throw new Error('Failed to get response reader');
-        }
 
         try {
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            content += decoder.decode(value, { stream: true });
+          // Create WebSocket URL from the server base URL
+          const serverBaseUrl = process.env.SERVER_BASE_URL || 'http://localhost:8001';
+          const wsBaseUrl = serverBaseUrl.replace(/^http/, 'ws')? serverBaseUrl.replace(/^https/, 'wss'): serverBaseUrl.replace(/^http/, 'ws');
+          const wsUrl = `${wsBaseUrl}/ws/chat`;
+
+          // Create a new WebSocket connection
+          const ws = new WebSocket(wsUrl);
+
+          // Create a promise that resolves when the WebSocket connection is complete
+          await new Promise<void>((resolve, reject) => {
+            // Set up event handlers
+            ws.onopen = () => {
+              console.log(`WebSocket connection established for page: ${page.title}`);
+              // Send the request as JSON
+              ws.send(JSON.stringify(requestBody));
+              resolve();
+            };
+
+            ws.onerror = (error) => {
+              console.error('WebSocket error:', error);
+              reject(new Error('WebSocket connection failed'));
+            };
+
+            // If the connection doesn't open within 5 seconds, fall back to HTTP
+            const timeout = setTimeout(() => {
+              reject(new Error('WebSocket connection timeout'));
+            }, 5000);
+
+            // Clear the timeout if the connection opens successfully
+            ws.onopen = () => {
+              clearTimeout(timeout);
+              console.log(`WebSocket connection established for page: ${page.title}`);
+              // Send the request as JSON
+              ws.send(JSON.stringify(requestBody));
+              resolve();
+            };
+          });
+
+          // Create a promise that resolves when the WebSocket response is complete
+          await new Promise<void>((resolve, reject) => {
+            // Handle incoming messages
+            ws.onmessage = (event) => {
+              content += event.data;
+            };
+
+            // Handle WebSocket close
+            ws.onclose = () => {
+              console.log(`WebSocket connection closed for page: ${page.title}`);
+              resolve();
+            };
+
+            // Handle WebSocket errors
+            ws.onerror = (error) => {
+              console.error('WebSocket error during message reception:', error);
+              reject(new Error('WebSocket error during message reception'));
+            };
+          });
+        } catch (wsError) {
+          console.error('WebSocket error, falling back to HTTP:', wsError);
+
+          // Fall back to HTTP if WebSocket fails
+          const response = await fetch(`/api/chat/stream`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(requestBody)
+          });
+
+          if (!response.ok) {
+            const errorText = await response.text().catch(() => 'No error details available');
+            console.error(`API error (${response.status}): ${errorText}`);
+            throw new Error(`Error generating page content: ${response.status} - ${response.statusText}`);
           }
-          // Ensure final decoding
-          content += decoder.decode();
-        } catch (readError) {
-          console.error('Error reading stream:', readError);
-          throw new Error('Error processing response stream');
+
+          // Process the response
+          content = '';
+          const reader = response.body?.getReader();
+          const decoder = new TextDecoder();
+
+          if (!reader) {
+            throw new Error('Failed to get response reader');
+          }
+
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              content += decoder.decode(value, { stream: true });
+            }
+            // Ensure final decoding
+            content += decoder.decode();
+          } catch (readError) {
+            console.error('Error reading stream:', readError);
+            throw new Error('Error processing response stream');
+          }
         }
 
         // Clean up markdown delimiters
@@ -461,13 +678,14 @@ Remember:
         setLoadingMessage(undefined); // Clear specific loading message
       }
     });
-  }, [generatedPages, token, repoInfo, selectedProviderState, selectedModelState, isCustomSelectedModelState, customSelectedModelState, modelExcludedDirs, modelExcludedFiles, language, activeContentRequests]);
+  }, [generatedPages, currentToken, effectiveRepoInfo, selectedProviderState, selectedModelState, isCustomSelectedModelState, customSelectedModelState, modelExcludedDirs, modelExcludedFiles, language, activeContentRequests, generateFileUrl]);
 
   // Determine the wiki structure from repository data
   const determineWikiStructure = useCallback(async (fileTree: string, readme: string, owner: string, repo: string) => {
     if (!owner || !repo) {
       setError('Invalid repository information. Owner and repo name are required.');
       setIsLoading(false);
+      setEmbeddingError(false); // Reset embedding error state
       return;
     }
 
@@ -482,16 +700,16 @@ Remember:
       setLoadingMessage(messages.loading?.determiningStructure || 'Determining wiki structure...');
 
       // Get repository URL
-      const repoUrl = getRepoUrl(repoInfo);
+      const repoUrl = getRepoUrl(effectiveRepoInfo);
 
       // Prepare request body
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const requestBody: Record<string, any> = {
         repo_url: repoUrl,
-        type: repoInfo.type,
+        type: effectiveRepoInfo.type,
         messages: [{
           role: 'user',
-          content: `Analyze this GitHub repository ${owner}/${repo} and create a wiki structure for it.
+content: `Analyze this GitHub repository ${owner}/${repo} and create a wiki structure for it.
 
 1. The complete file tree of the project:
 <file_tree>
@@ -508,9 +726,14 @@ I want to create a wiki for this repository. Determine the most logical structur
 IMPORTANT: The wiki content will be generated in ${language === 'en' ? 'English' :
             language === 'ja' ? 'Japanese (日本語)' :
             language === 'zh' ? 'Mandarin Chinese (中文)' :
+            language === 'zh-tw' ? 'Traditional Chinese (繁體中文)' :
             language === 'es' ? 'Spanish (Español)' :
             language === 'kr' ? 'Korean (한国語)' :
-            language === 'vi' ? 'Vietnamese (Tiếng Việt)' : 'English'} language.
+            language === 'vi' ? 'Vietnamese (Tiếng Việt)' :
+            language === "pt-br" ? "Brazilian Portuguese (Português Brasileiro)" :
+            language === "fr" ? "Français (French)" :
+            language === "ru" ? "Русский (Russian)" :
+            'English'} language.
 
 When designing the wiki structure, include pages that would benefit from visual diagrams, such as:
 - Architecture overviews
@@ -611,36 +834,112 @@ IMPORTANT:
       };
 
       // Add tokens if available
-      addTokensToRequestBody(requestBody, token, repoInfo.type, selectedProviderState, selectedModelState, isCustomSelectedModelState, customSelectedModelState, language, modelExcludedDirs, modelExcludedFiles);
+      addTokensToRequestBody(requestBody, currentToken, effectiveRepoInfo.type, selectedProviderState, selectedModelState, isCustomSelectedModelState, customSelectedModelState, language, modelExcludedDirs, modelExcludedFiles, modelIncludedDirs, modelIncludedFiles);
 
-      const response = await fetch(`/api/chat/stream`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(requestBody)
-      });
-
-      if (!response.ok) {
-        throw new Error(`Error determining wiki structure: ${response.status}`);
-      }
-
-      // Process the response
+      // Use WebSocket for communication
       let responseText = '';
-      const reader = response.body?.getReader();
-      const decoder = new TextDecoder();
 
-      if (!reader) {
-        throw new Error('Failed to get response reader');
+      try {
+        // Create WebSocket URL from the server base URL
+        const serverBaseUrl = process.env.SERVER_BASE_URL || 'http://localhost:8001';
+        const wsBaseUrl = serverBaseUrl.replace(/^http/, 'ws')? serverBaseUrl.replace(/^https/, 'wss'): serverBaseUrl.replace(/^http/, 'ws');
+        const wsUrl = `${wsBaseUrl}/ws/chat`;
+
+        // Create a new WebSocket connection
+        const ws = new WebSocket(wsUrl);
+
+        // Create a promise that resolves when the WebSocket connection is complete
+        await new Promise<void>((resolve, reject) => {
+          // Set up event handlers
+          ws.onopen = () => {
+            console.log('WebSocket connection established for wiki structure');
+            // Send the request as JSON
+            ws.send(JSON.stringify(requestBody));
+            resolve();
+          };
+
+          ws.onerror = (error) => {
+            console.error('WebSocket error:', error);
+            reject(new Error('WebSocket connection failed'));
+          };
+
+          // If the connection doesn't open within 5 seconds, fall back to HTTP
+          const timeout = setTimeout(() => {
+            reject(new Error('WebSocket connection timeout'));
+          }, 5000);
+
+          // Clear the timeout if the connection opens successfully
+          ws.onopen = () => {
+            clearTimeout(timeout);
+            console.log('WebSocket connection established for wiki structure');
+            // Send the request as JSON
+            ws.send(JSON.stringify(requestBody));
+            resolve();
+          };
+        });
+
+        // Create a promise that resolves when the WebSocket response is complete
+        await new Promise<void>((resolve, reject) => {
+          // Handle incoming messages
+          ws.onmessage = (event) => {
+            responseText += event.data;
+          };
+
+          // Handle WebSocket close
+          ws.onclose = () => {
+            console.log('WebSocket connection closed for wiki structure');
+            resolve();
+          };
+
+          // Handle WebSocket errors
+          ws.onerror = (error) => {
+            console.error('WebSocket error during message reception:', error);
+            reject(new Error('WebSocket error during message reception'));
+          };
+        });
+      } catch (wsError) {
+        console.error('WebSocket error, falling back to HTTP:', wsError);
+
+        // Fall back to HTTP if WebSocket fails
+        const response = await fetch(`/api/chat/stream`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(requestBody)
+        });
+
+        if (!response.ok) {
+          throw new Error(`Error determining wiki structure: ${response.status}`);
+        }
+
+        // Process the response
+        responseText = '';
+        const reader = response.body?.getReader();
+        const decoder = new TextDecoder();
+
+        if (!reader) {
+          throw new Error('Failed to get response reader');
+        }
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          responseText += decoder.decode(value, { stream: true });
+        }
       }
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        responseText += decoder.decode(value, { stream: true });
-      }
+      if(responseText.includes('Error preparing retriever: Environment variable OPENAI_API_KEY must be set')) {
+         setEmbeddingError(true);
+         throw new Error('OPENAI_API_KEY environment variable is not set. Please configure your OpenAI API key.');
+       }
 
-      // Clean up markdown delimiters
+       if(responseText.includes('Ollama model') && responseText.includes('not found')) {
+         setEmbeddingError(true);
+         throw new Error('The specified Ollama embedding model was not found. Please ensure the model is installed locally or select a different embedding model in the configuration.');
+       }
+
+        // Clean up markdown delimiters
       responseText = responseText.replace(/^```(?:xml)?\s*/i, '').replace(/```\s*$/i, '');
 
       // Extract wiki structure from response
@@ -862,7 +1161,7 @@ IMPORTANT:
     } finally {
       setStructureRequestInProgress(false);
     }
-  }, [generatePageContent, token, repoInfo, pagesInProgress.size, structureRequestInProgress, selectedProviderState, selectedModelState, isCustomSelectedModelState, customSelectedModelState, modelExcludedDirs, modelExcludedFiles, language, messages.loading, isComprehensiveView]);
+  }, [generatePageContent, currentToken, effectiveRepoInfo, pagesInProgress.size, structureRequestInProgress, selectedProviderState, selectedModelState, isCustomSelectedModelState, customSelectedModelState, modelExcludedDirs, modelExcludedFiles, language, messages.loading, isComprehensiveView]);
 
   // Fetch repository structure using GitHub or GitLab API
   const fetchRepositoryStructure = useCallback(async () => {
@@ -878,6 +1177,7 @@ IMPORTANT:
     setGeneratedPages({});
     setPagesInProgress(new Set());
     setError(null);
+    setEmbeddingError(false); // Reset embedding error state
 
     try {
       // Set the request in progress flag
@@ -890,9 +1190,9 @@ IMPORTANT:
       let fileTreeData = '';
       let readmeContent = '';
 
-      if (repoInfo.type === 'local' && repoInfo.localPath) {
+      if (effectiveRepoInfo.type === 'local' && effectiveRepoInfo.localPath) {
         try {
-          const response = await fetch(`/local_repo/structure?path=${encodeURIComponent(repoInfo.localPath)}`);
+          const response = await fetch(`/local_repo/structure?path=${encodeURIComponent(effectiveRepoInfo.localPath)}`);
 
           if (!response.ok) {
             const errorData = await response.text();
@@ -902,18 +1202,67 @@ IMPORTANT:
           const data = await response.json();
           fileTreeData = data.file_tree;
           readmeContent = data.readme;
+          // For local repos, we can't determine the actual branch, so use 'main' as default
+          setDefaultBranch('main');
         } catch (err) {
           throw err;
         }
-      } else if (repoInfo.type === 'github') {
+      } else if (effectiveRepoInfo.type === 'github') {
         // GitHub API approach
         // Try to get the tree data for common branch names
         let treeData = null;
         let apiErrorDetails = '';
 
-        for (const branch of ['main', 'master']) {
-          const apiUrl = `https://api.github.com/repos/${owner}/${repo}/git/trees/${branch}?recursive=1`;
-          const headers = createGithubHeaders(token);
+        // Determine the GitHub API base URL based on the repository URL
+        const getGithubApiUrl = (repoUrl: string | null): string => {
+          if (!repoUrl) {
+            return 'https://api.github.com'; // Default to public GitHub
+          }
+          
+          try {
+            const url = new URL(repoUrl);
+            const hostname = url.hostname;
+            
+            // If it's the public GitHub, use the standard API URL
+            if (hostname === 'github.com') {
+              return 'https://api.github.com';
+            }
+            
+            // For GitHub Enterprise, use the enterprise API URL format
+            // GitHub Enterprise API URL format: https://github.company.com/api/v3
+            return `${url.protocol}//${hostname}/api/v3`;
+          } catch {
+            return 'https://api.github.com'; // Fallback to public GitHub if URL parsing fails
+          }
+        };
+
+        const githubApiBaseUrl = getGithubApiUrl(effectiveRepoInfo.repoUrl);
+        // First, try to get the default branch from the repository info
+        let defaultBranchLocal = null;
+        try {
+          const repoInfoResponse = await fetch(`${githubApiBaseUrl}/repos/${owner}/${repo}`, {
+            headers: createGithubHeaders(currentToken)
+          });
+          
+          if (repoInfoResponse.ok) {
+            const repoData = await repoInfoResponse.json();
+            defaultBranchLocal = repoData.default_branch;
+            console.log(`Found default branch: ${defaultBranchLocal}`);
+            // Store the default branch in state
+            setDefaultBranch(defaultBranchLocal || 'main');
+          }
+        } catch (err) {
+          console.warn('Could not fetch repository info for default branch:', err);
+        }
+
+        // Create list of branches to try, prioritizing the actual default branch
+        const branchesToTry = defaultBranchLocal 
+          ? [defaultBranchLocal, 'main', 'master'].filter((branch, index, arr) => arr.indexOf(branch) === index)
+          : ['main', 'master'];
+
+        for (const branch of branchesToTry) {
+          const apiUrl = `${githubApiBaseUrl}/repos/${owner}/${repo}/git/trees/${branch}?recursive=1`;
+          const headers = createGithubHeaders(currentToken);
 
           console.log(`Fetching repository structure from branch: ${branch}`);
           try {
@@ -951,9 +1300,9 @@ IMPORTANT:
 
         // Try to fetch README.md content
         try {
-          const headers = createGithubHeaders(token);
+          const headers = createGithubHeaders(currentToken);
 
-          const readmeResponse = await fetch(`https://api.github.com/repos/${owner}/${repo}/readme`, {
+          const readmeResponse = await fetch(`${githubApiBaseUrl}/repos/${owner}/${repo}/readme`, {
             headers
           });
 
@@ -967,13 +1316,13 @@ IMPORTANT:
           console.warn('Could not fetch README.md, continuing with empty README', err);
         }
       }
-      else if (repoInfo.type === 'gitlab') {
+      else if (effectiveRepoInfo.type === 'gitlab') {
         // GitLab API approach
-        const projectPath = extractUrlPath(repoInfo.repoUrl ?? '') ?? `${owner}/${repo}`;
-        const projectDomain = extractUrlDomain(repoInfo.repoUrl ?? "https://gitlab.com");
+        const projectPath = extractUrlPath(effectiveRepoInfo.repoUrl ?? '') ?? `${owner}/${repo}`;
+        const projectDomain = extractUrlDomain(effectiveRepoInfo.repoUrl ?? "https://gitlab.com");
         const encodedProjectPath = encodeURIComponent(projectPath);
 
-        const headers = createGitlabHeaders(token);
+        const headers = createGitlabHeaders(currentToken);
 
         /* eslint-disable-next-line @typescript-eslint/no-explicit-any */
         const filesData: any[] = [];
@@ -981,6 +1330,7 @@ IMPORTANT:
         try {
           // Step 1: Get project info to determine default branch
           let projectInfoUrl: string;
+          let defaultBranchLocal = 'main'; // fallback
           try {
             const validatedUrl = new URL(projectDomain ?? ''); // Validate domain
             projectInfoUrl = `${validatedUrl.origin}/api/v4/projects/${encodedProjectPath}`;
@@ -994,10 +1344,16 @@ IMPORTANT:
             throw new Error(`GitLab project info error: Status ${projectInfoRes.status}, Response: ${errorData}`);
           }
 
+          const projectInfo = await projectInfoRes.json();
+          defaultBranchLocal = projectInfo.default_branch || 'main';
+          console.log(`Found GitLab default branch: ${defaultBranchLocal}`);
+          // Store the default branch in state
+          setDefaultBranch(defaultBranchLocal);
+
           // Step 2: Paginate to fetch full file tree
           let page = 1;
           let morePages = true;
-
+          
           while (morePages) {
             const apiUrl = `${projectInfoUrl}/repository/tree?recursive=true&per_page=100&page=${page}`;
             const response = await fetch(apiUrl, { headers });
@@ -1043,16 +1399,16 @@ IMPORTANT:
           throw err;
         }
       }
-      else if (repoInfo.type === 'bitbucket') {
+      else if (effectiveRepoInfo.type === 'bitbucket') {
         // Bitbucket API approach
-        const repoPath = extractUrlPath(repoInfo.repoUrl ?? '') ?? `${owner}/${repo}`;
+        const repoPath = extractUrlPath(effectiveRepoInfo.repoUrl ?? '') ?? `${owner}/${repo}`;
         const encodedRepoPath = encodeURIComponent(repoPath);
 
         // Try to get the file tree for common branch names
         let filesData = null;
         let apiErrorDetails = '';
-        let defaultBranch = '';
-        const headers = createBitbucketHeaders(token);
+        let defaultBranchLocal = '';
+        const headers = createBitbucketHeaders(currentToken);
 
         // First get project info to determine default branch
         const projectInfoUrl = `https://api.bitbucket.org/2.0/repositories/${encodedRepoPath}`;
@@ -1063,9 +1419,11 @@ IMPORTANT:
 
           if (response.ok) {
             const projectData = JSON.parse(responseText);
-            defaultBranch = projectData.mainbranch.name;
+            defaultBranchLocal = projectData.mainbranch.name;
+            // Store the default branch in state
+            setDefaultBranch(defaultBranchLocal);
 
-            const apiUrl = `https://api.bitbucket.org/2.0/repositories/${encodedRepoPath}/src/${defaultBranch}/?recursive=true&per_page=100`;
+            const apiUrl = `https://api.bitbucket.org/2.0/repositories/${encodedRepoPath}/src/${defaultBranchLocal}/?recursive=true&per_page=100`;
             try {
               const response = await fetch(apiUrl, {
                 headers
@@ -1080,7 +1438,7 @@ IMPORTANT:
                 apiErrorDetails = `Status: ${response.status}, Response: ${errorData}`;
               }
             } catch (err) {
-              console.error(`Network error fetching Bitbucket branch ${defaultBranch}:`, err);
+              console.error(`Network error fetching Bitbucket branch ${defaultBranchLocal}:`, err);
             }
           } else {
             const errorData = responseText;
@@ -1106,9 +1464,9 @@ IMPORTANT:
 
         // Try to fetch README.md content
         try {
-          const headers = createBitbucketHeaders(token);
+          const headers = createBitbucketHeaders(currentToken);
 
-          const readmeResponse = await fetch(`https://api.bitbucket.org/2.0/repositories/${encodedRepoPath}/src/${defaultBranch}/README.md`, {
+          const readmeResponse = await fetch(`https://api.bitbucket.org/2.0/repositories/${encodedRepoPath}/src/${defaultBranchLocal}/README.md`, {
             headers
           });
 
@@ -1119,68 +1477,6 @@ IMPORTANT:
           }
         } catch (err) {
           console.warn('Could not fetch Bitbucket README.md, continuing with empty README', err);
-        }
-      }
-      else if (repoInfo.type === 'gitea') {
-        const repoPath = extractUrlPath(repoInfo.repoUrl ?? '') ?? `${owner}/${repo}`;
-        const [ownerName, repoName] = repoPath.split('/');
-        const encodedOwner = encodeURIComponent(ownerName);
-        const encodedRepo = encodeURIComponent(repoName);
-        const baseApiUrl = extractUrlDomain(repoInfo.repoUrl ?? 'https://gitea.com') ?? 'https://gitea.com';
-        const headers = createGiteaHeaders(token);
-      
-        let fileTreeData = '';
-        let defaultBranch = '';
-        let apiErrorDetails = '';
-      
-        try {
-          // Get repository info to find default branch
-          const repoInfoUrl = `${baseApiUrl}/api/v1/repos/${encodedOwner}/${encodedRepo}`;
-          const repoRes = await fetch(repoInfoUrl, { headers });
-          const repoText = await repoRes.text();
-      
-          if (repoRes.ok) {
-            const repoData = JSON.parse(repoText);
-            defaultBranch = repoData.default_branch;
-      
-            // List all files in the repo at the default branch
-            const treeUrl = `${baseApiUrl}/api/v1/repos/${encodedOwner}/${encodedRepo}/git/trees/${defaultBranch}?recursive=1`;
-            const treeRes = await fetch(treeUrl, { headers });
-            const treeText = await treeRes.text();
-      
-            if (treeRes.ok) {
-              const treeData = JSON.parse(treeText);
-              fileTreeData = (treeData.tree || [])
-                .filter((item: { type: string; path: string }) => item.type === 'blob')
-                .map((item: { path: string }) => item.path)
-                .join('\n');
-            } else {
-              apiErrorDetails = `Status: ${treeRes.status}, Response: ${treeText}`;
-            }
-      
-          } else {
-            apiErrorDetails = `Status: ${repoRes.status}, Response: ${repoText}`;
-          }
-      
-          // Optionally fetch README.md content
-          const readmeUrl = `${baseApiUrl}/api/v1/repos/${encodedOwner}/${encodedRepo}/contents/README.md?ref=${defaultBranch}`;
-          const readmeRes = await fetch(readmeUrl, { headers });
-          const readmeText = await readmeRes.text();
-      
-          if (readmeRes.ok) {
-            const readmeData = JSON.parse(readmeText);
-            readmeContent = atob(readmeData.content);
-          } else {
-            console.warn(`Could not fetch Gitea README.md, status: ${readmeRes.status}`);
-          }
-      
-        } catch (err) {
-          console.error("Error fetching Gitea repository info:", err);
-          if (apiErrorDetails) {
-            throw new Error(`Could not fetch Gitea repository structure. API Error: ${apiErrorDetails}`);
-          } else {
-            throw new Error('Could not fetch Gitea repository structure. Repository might not exist, be empty or private.');
-          }
         }
       }
 
@@ -1196,7 +1492,7 @@ IMPORTANT:
       // Reset the request in progress flag
       setRequestInProgress(false);
     }
-  }, [owner, repo, determineWikiStructure, token, repoInfo, requestInProgress, messages.loading]);
+  }, [owner, repo, determineWikiStructure, currentToken, effectiveRepoInfo, requestInProgress, messages.loading]);
 
   // Function to export wiki content
   const exportWiki = useCallback(async (format: 'markdown' | 'json') => {
@@ -1221,7 +1517,7 @@ IMPORTANT:
       });
 
       // Get repository URL
-      const repoUrl = getRepoUrl(repoInfo);
+      const repoUrl = getRepoUrl(effectiveRepoInfo);
 
       // Make API call to export wiki
       const response = await fetch(`/export/wiki`, {
@@ -1231,7 +1527,7 @@ IMPORTANT:
         },
         body: JSON.stringify({
           repo_url: repoUrl,
-          type: repoInfo.type,
+          type: effectiveRepoInfo.type,
           pages: pagesToExport,
           format
         })
@@ -1244,7 +1540,7 @@ IMPORTANT:
 
       // Get the filename from the Content-Disposition header if available
       const contentDisposition = response.headers.get('Content-Disposition');
-      let filename = `${repoInfo.repo}_wiki.${format === 'markdown' ? 'md' : 'json'}`;
+      let filename = `${effectiveRepoInfo.repo}_wiki.${format === 'markdown' ? 'md' : 'json'}`;
 
       if (contentDisposition) {
         const filenameMatch = contentDisposition.match(/filename=(.+)/);
@@ -1272,26 +1568,27 @@ IMPORTANT:
       setIsExporting(false);
       setLoadingMessage(undefined);
     }
-  }, [wikiStructure, generatedPages, repoInfo, language]);
+  }, [wikiStructure, generatedPages, effectiveRepoInfo, language]);
 
   // No longer needed as we use the modal directly
 
-  const confirmRefresh = useCallback(async () => {
+  const confirmRefresh = useCallback(async (newToken?: string) => {
     setShowModelOptions(false);
     setLoadingMessage(messages.loading?.clearingCache || 'Clearing server cache...');
     setIsLoading(true); // Show loading indicator immediately
 
     try {
       const params = new URLSearchParams({
-        owner: repoInfo.owner,
-        repo: repoInfo.repo,
-        repo_type: repoInfo.type,
+        owner: effectiveRepoInfo.owner,
+        repo: effectiveRepoInfo.repo,
+        repo_type: effectiveRepoInfo.type,
         language: language,
         provider: selectedProviderState,
         model: selectedModelState,
         is_custom_model: isCustomSelectedModelState.toString(),
         custom_model: customSelectedModelState,
         comprehensive: isComprehensiveView.toString(),
+        authorization_code: authCode,
       });
 
       // Add file filters configuration
@@ -1301,8 +1598,19 @@ IMPORTANT:
       if (modelExcludedFiles) {
         params.append('excluded_files', modelExcludedFiles);
       }
+
+      if(authRequired && !authCode) {
+        setIsLoading(false);
+        console.error("Authorization code is required");
+        setError('Authorization code is required');
+        return;
+      }
+
       const response = await fetch(`/api/wiki_cache?${params.toString()}`, {
         method: 'DELETE',
+        headers: {
+          'Accept': 'application/json',
+        }
       });
 
       if (response.ok) {
@@ -1314,18 +1622,38 @@ IMPORTANT:
         console.warn(`Failed to clear server-side wiki cache (status: ${response.status}): ${errorText}. Proceeding with refresh anyway.`);
         // Optionally, inform the user about the cache clear failure but that refresh will still attempt
         // setError(\`Cache clear failed: ${errorText}. Trying to refresh...\`);
+        if(response.status == 401) {
+          setIsLoading(false);
+          setLoadingMessage(undefined);
+          setError('Failed to validate the authorization code');
+          console.error('Failed to validate the authorization code')
+          return;
+        }
       }
     } catch (err) {
       console.warn('Error calling DELETE /api/wiki_cache:', err);
+      setIsLoading(false);
+      setEmbeddingError(false); // Reset embedding error state
       // Optionally, inform the user about the cache clear error
       // setError(\`Error clearing cache: ${err instanceof Error ? err.message : String(err)}. Trying to refresh...\`);
+      throw err;
+    }
+
+    // Update token if provided
+    if (newToken) {
+      // Update current token state
+      setCurrentToken(newToken);
+      // Update the URL parameters to include the new token
+      const currentUrl = new URL(window.location.href);
+      currentUrl.searchParams.set('token', newToken);
+      window.history.replaceState({}, '', currentUrl.toString());
     }
 
     // Proceed with the rest of the refresh logic
     console.log('Refreshing wiki. Server cache will be overwritten upon new generation if not cleared.');
 
     // Clear the localStorage cache (if any remnants or if it was used before this change)
-    const localStorageCacheKey = getCacheKey(repoInfo.owner, repoInfo.repo, repoInfo.type, language, isComprehensiveView);
+    const localStorageCacheKey = getCacheKey(effectiveRepoInfo.owner, effectiveRepoInfo.repo, effectiveRepoInfo.type, language, isComprehensiveView);
     localStorage.removeItem(localStorageCacheKey);
 
     // Reset cache loaded flag
@@ -1338,6 +1666,7 @@ IMPORTANT:
     setGeneratedPages({});
     setPagesInProgress(new Set());
     setError(null);
+    setEmbeddingError(false); // Reset embedding error state
     setIsLoading(true); // Set loading state for refresh
     setLoadingMessage(messages.loading?.initializing || 'Initializing wiki generation...');
 
@@ -1355,7 +1684,7 @@ IMPORTANT:
     // For now, we rely on the standard loadData flow initiated by resetting effectRan and dependencies.
     // This will re-trigger the main data loading useEffect.
     // No direct call to fetchRepositoryStructure here, let the useEffect handle it based on effectRan.current = false.
-  }, [repoInfo.owner, repoInfo.repo, repoInfo.type, language, messages.loading, activeContentRequests, selectedProviderState, selectedModelState, isCustomSelectedModelState, customSelectedModelState, modelExcludedDirs, modelExcludedFiles, isComprehensiveView]);
+  }, [effectiveRepoInfo, language, messages.loading, activeContentRequests, selectedProviderState, selectedModelState, isCustomSelectedModelState, customSelectedModelState, modelExcludedDirs, modelExcludedFiles, isComprehensiveView, authCode, authRequired]);
 
   // Start wiki generation when component mounts
   useEffect(() => {
@@ -1367,9 +1696,9 @@ IMPORTANT:
         setLoadingMessage(messages.loading?.fetchingCache || 'Checking for cached wiki...');
         try {
           const params = new URLSearchParams({
-            owner: repoInfo.owner,
-            repo: repoInfo.repo,
-            repo_type: repoInfo.type,
+            owner: effectiveRepoInfo.owner,
+            repo: effectiveRepoInfo.repo,
+            repo_type: effectiveRepoInfo.type,
             language: language,
             comprehensive: isComprehensiveView.toString(),
           });
@@ -1379,6 +1708,21 @@ IMPORTANT:
             const cachedData = await response.json(); // Returns null if no cache
             if (cachedData && cachedData.wiki_structure && cachedData.generated_pages && Object.keys(cachedData.generated_pages).length > 0) {
               console.log('Using server-cached wiki data');
+              if(cachedData.model) {
+                setSelectedModelState(cachedData.model);
+              }
+              if(cachedData.provider) {
+                setSelectedProviderState(cachedData.provider);
+              }
+
+              // Update repoInfo
+              if(cachedData.repo) {
+                setEffectiveRepoInfo(cachedData.repo);
+              } else if (cachedData.repo_url && !effectiveRepoInfo.repoUrl) {
+                const updatedRepoInfo = { ...effectiveRepoInfo, repoUrl: cachedData.repo_url };
+                setEffectiveRepoInfo(updatedRepoInfo); // Update effective repo info state
+                console.log('Using cached repo_url:', cachedData.repo_url);
+              }
 
               // Ensure the cached structure has sections and rootSections
               const cachedStructure = {
@@ -1500,6 +1844,7 @@ IMPORTANT:
               setGeneratedPages(cachedData.generated_pages);
               setCurrentPageId(cachedStructure.pages.length > 0 ? cachedStructure.pages[0].id : undefined);
               setIsLoading(false);
+              setEmbeddingError(false); 
               setLoadingMessage(undefined);
               cacheLoadedSuccessfully.current = true;
               return; // Exit if cache is successfully loaded
@@ -1528,7 +1873,7 @@ IMPORTANT:
 
     // Clean up function for this effect is not strictly necessary for loadData,
     // but keeping the main unmount cleanup in the other useEffect
-  }, [repoInfo.owner, repoInfo.repo, repoInfo.type, language, fetchRepositoryStructure, messages.loading?.fetchingCache, isComprehensiveView]);
+  }, [effectiveRepoInfo, effectiveRepoInfo.owner, effectiveRepoInfo.repo, effectiveRepoInfo.type, language, fetchRepositoryStructure, messages.loading?.fetchingCache, isComprehensiveView]);
 
   // Save wiki to server-side cache when generation is complete
   useEffect(() => {
@@ -1553,15 +1898,14 @@ IMPORTANT:
               sections: wikiStructure.sections || [],
               rootSections: wikiStructure.rootSections || []
             };
-
             const dataToCache = {
-              owner: repoInfo.owner,
-              repo: repoInfo.repo,
-              repo_type: repoInfo.type,
+              repo: effectiveRepoInfo,
               language: language,
               comprehensive: isComprehensiveView,
               wiki_structure: structureToCache,
-              generated_pages: generatedPages
+              generated_pages: generatedPages,
+              provider: selectedProviderState,
+              model: selectedModelState
             };
             const response = await fetch(`/api/wiki_cache`, {
               method: 'POST',
@@ -1584,7 +1928,7 @@ IMPORTANT:
     };
 
     saveCache();
-  }, [isLoading, error, wikiStructure, generatedPages, repoInfo.owner, repoInfo.repo, repoInfo.type, language, isComprehensiveView]);
+  }, [isLoading, error, wikiStructure, generatedPages, effectiveRepoInfo.owner, effectiveRepoInfo.repo, effectiveRepoInfo.type, effectiveRepoInfo.repoUrl, repoUrl, language, isComprehensiveView]);
 
   const handlePageSelect = (pageId: string) => {
     if (currentPageId != pageId) {
@@ -1679,7 +2023,11 @@ IMPORTANT:
             </div>
             <p className="text-[var(--foreground)] text-sm mb-3">{error}</p>
             <p className="text-[var(--muted)] text-xs">
-              {messages.repoPage?.errorMessageDefault || 'Please check that your repository exists and is public. Valid formats are "owner/repo", "https://github.com/owner/repo", "https://gitlab.com/owner/repo", "https://bitbucket.org/owner/repo", or local folder paths like "C:\\path\\to\\folder" or "/path/to/folder".'}
+              {embeddingError ? (
+                messages.repoPage?.embeddingErrorDefault || 'This error is related to the document embedding system used for analyzing your repository. Please verify your embedding model configuration, API keys, and try again. If the issue persists, consider switching to a different embedding provider in the model settings.'
+              ) : (
+                messages.repoPage?.errorMessageDefault || 'Please check that your repository exists and is public. Valid formats are "owner/repo", "https://github.com/owner/repo", "https://gitlab.com/owner/repo", "https://bitbucket.org/owner/repo", or local folder paths like "C:\\path\\to\\folder" or "/path/to/folder".'
+              )}
             </p>
             <div className="mt-5">
               <Link
@@ -1700,21 +2048,27 @@ IMPORTANT:
 
               {/* Display repository info */}
               <div className="text-xs text-[var(--muted)] mb-5 flex items-center">
-                {repoInfo.type === 'local' ? (
+                {effectiveRepoInfo.type === 'local' ? (
                   <div className="flex items-center">
                     <FaFolder className="mr-2" />
-                    <span className="break-all">{repoInfo.localPath}</span>
+                    <span className="break-all">{effectiveRepoInfo.localPath}</span>
                   </div>
                 ) : (
                   <>
-                  <RepoIcon type={repoInfo.type} className="text-lg" />
+                    {effectiveRepoInfo.type === 'github' ? (
+                      <FaGithub className="mr-2" />
+                    ) : effectiveRepoInfo.type === 'gitlab' ? (
+                      <FaGitlab className="mr-2" />
+                    ) : (
+                      <FaBitbucket className="mr-2" />
+                    )}
                     <a
-                      href={repoInfo.repoUrl ?? ''}
+                      href={effectiveRepoInfo.repoUrl ?? ''}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="hover:text-[var(--accent-primary)] transition-colors border-b border-[var(--border-color)] hover:border-[var(--accent-primary)]"
                     >
-                      {repoInfo.owner}/{repoInfo.repo}
+                      {effectiveRepoInfo.owner}/{effectiveRepoInfo.repo}
                     </a>
                   </>
                 )}
@@ -1878,7 +2232,7 @@ IMPORTANT:
           </div>
           <div className="flex-1 overflow-y-auto p-4">
             <Ask
-              repoInfo={repoInfo}
+              repoInfo={effectiveRepoInfo}
               provider={selectedProviderState}
               model={selectedModelState}
               isCustomModel={isCustomSelectedModelState}
@@ -1887,35 +2241,40 @@ IMPORTANT:
               onRef={(ref) => (askComponentRef.current = ref)}
             />
           </div>
-          <div className="flex justify-between items-center gap-4 text-center text-[var(--muted)] text-sm h-fit w-full bg-[var(--card-bg)] rounded-lg p-3 shadow-sm border border-[var(--border-color)]">
-            <p className="flex-1 font-serif">
-              {messages.footer?.copyright || 'DeepWiki - Generate Wiki from GitHub/Gitlab/Bitbucket/Gitea repositories'}
-            </p>
-            <ThemeToggle />
-          </div>
         </div>
-
-        <ModelSelectionModal
-          isOpen={isModelSelectionModalOpen}
-          onClose={() => setIsModelSelectionModalOpen(false)}
-          provider={selectedProviderState}
-          setProvider={setSelectedProviderState}
-          model={selectedModelState}
-          setModel={setSelectedModelState}
-          isCustomModel={isCustomSelectedModelState}
-          setIsCustomModel={setIsCustomSelectedModelState}
-          customModel={customSelectedModelState}
-          setCustomModel={setCustomSelectedModelState}
-          isComprehensiveView={isComprehensiveView}
-          setIsComprehensiveView={setIsComprehensiveView}
-          showFileFilters={true}
-          excludedDirs={modelExcludedDirs}
-          setExcludedDirs={setModelExcludedDirs}
-          excludedFiles={modelExcludedFiles}
-          setExcludedFiles={setModelExcludedFiles}
-          onApply={confirmRefresh}
-        />
       </div>
+
+      <ModelSelectionModal
+        isOpen={isModelSelectionModalOpen}
+        onClose={() => setIsModelSelectionModalOpen(false)}
+        provider={selectedProviderState}
+        setProvider={setSelectedProviderState}
+        model={selectedModelState}
+        setModel={setSelectedModelState}
+        isCustomModel={isCustomSelectedModelState}
+        setIsCustomModel={setIsCustomSelectedModelState}
+        customModel={customSelectedModelState}
+        setCustomModel={setCustomSelectedModelState}
+        isComprehensiveView={isComprehensiveView}
+        setIsComprehensiveView={setIsComprehensiveView}
+        showFileFilters={true}
+        excludedDirs={modelExcludedDirs}
+        setExcludedDirs={setModelExcludedDirs}
+        excludedFiles={modelExcludedFiles}
+        setExcludedFiles={setModelExcludedFiles}
+        includedDirs={modelIncludedDirs}
+        setIncludedDirs={setModelIncludedDirs}
+        includedFiles={modelIncludedFiles}
+        setIncludedFiles={setModelIncludedFiles}
+        onApply={confirmRefresh}
+        showWikiType={true}
+        showTokenInput={effectiveRepoInfo.type !== 'local' && !currentToken} // Show token input if not local and no current token
+        repositoryType={effectiveRepoInfo.type as 'github' | 'gitlab' | 'bitbucket'}
+        authRequired={authRequired}
+        authCode={authCode}
+        setAuthCode={setAuthCode}
+        isAuthLoading={isAuthLoading}
+      />
     </div>
   );
 }

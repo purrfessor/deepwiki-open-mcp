@@ -79,7 +79,9 @@
     "changeModel": "Cambiar Modelo",
     "defaultNote": "Estos valores predeterminados ya están aplicados. Agregue sus exclusiones personalizadas arriba.",
     "hideDefault": "Ocultar Predeterminados",
-    "viewDefault": "Ver Predeterminados"
+    "viewDefault": "Ver Predeterminados",
+    "authorizationCode": "Código de Autorización",
+    "authorizationRequired": "Generar Wiki requiere código de autorización"
   },
   "footer": {
     "copyright": "DeepWiki - Documentación impulsada por IA para repositorios de código"
@@ -101,6 +103,7 @@
     "home": "Inicio",
     "errorTitle": "Error",
     "errorMessageDefault": "Por favor, compruebe que su repositorio existe y es público. Los formatos válidos son \"owner/repo\", \"https://github.com/owner/repo\", \"https://gitlab.com/owner/repo\", \"https://bitbucket.org/owner/repo\", o rutas de carpetas locales como \"C:\\\\path\\\\to\\\\folder\" o \"/path/to/folder\".",
+    "embeddingErrorDefault": "Este error está relacionado con el sistema de embebido utilizado para analizar su repositorio. Por favor, verifique la configuración del modelo de embebido, las claves de API y vuelva a intentarlo. Si el problema persiste, considere cambiar al proveedor de embebido diferente en la configuración del modelo.",
     "backToHome": "Volver al Inicio",
     "exportWiki": "Exportar Wiki",
     "exportAsMarkdown": "Exportar como Markdown",
@@ -113,5 +116,18 @@
   },
   "nav": {
     "wikiProjects": "Lista de Proyectos"
+  },
+  "projects": {
+    "title": "Proyectos Wiki Procesados",
+    "searchPlaceholder": "Buscar proyectos por nombre, propietario o repositorio...",
+    "noProjects": "No se encontraron proyectos en la caché del servidor. La caché podría estar vacía o el servidor encontró un problema.",
+    "noSearchResults": "Ningún proyecto coincide con sus criterios de búsqueda.",
+    "processedOn": "Procesado el:",
+    "loadingProjects": "Cargando proyectos...",
+    "errorLoading": "Error al cargar proyectos:",
+    "backToHome": "Volver al Inicio",
+    "browseExisting": "Explorar Proyectos Existentes",
+    "existingProjects": "Proyectos Existentes",
+    "recentProjects": "Proyectos Recientes"
   }
 }

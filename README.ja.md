@@ -14,6 +14,8 @@
 [![Twitter/X](https://img.shields.io/badge/Twitter-1DA1F2?style=for-the-badge&logo=twitter&logoColor=white)](https://x.com/sashimikun_void)
 [![Discord](https://img.shields.io/badge/Discord-7289DA?style=for-the-badge&logo=discord&logoColor=white)](https://discord.com/invite/VQMBGR8u5v)
 
+[English](./README.md) | [简体中文](./README.zh.md) | [繁體中文](./README.zh-tw.md) | [日本語](./README.ja.md) | [Español](./README.es.md) | [한국어](./README.kr.md) | [Tiếng Việt](./README.vi.md) | [Português Brasileiro](./README.pt-br.md) | [Français](./README.fr.md) | [Русский](./README.ru.md)
+
 ## ✨ 特徴
 
 - **即時ドキュメント生成**: あらゆる GitHub、GitLab、または Bitbucket リポジトリを数秒で Wiki に変換
@@ -74,7 +76,7 @@ OPENROUTER_API_KEY=your_openrouter_api_key
 
 ```bash
 # Pythonの依存関係をインストール
-pip install -r api/requirements.txt
+python -m pip install poetry==2.0.1 && poetry install
 
 # APIサーバーを起動
 python -m api.main
@@ -181,7 +183,7 @@ deepwiki/
 | `OPENAI_API_KEY`              | 埋め込みのための OpenAI API キー                                | ◯    |                                                                                                               |
 | `OPENROUTER_API_KEY`          | 代替モデルのための OpenRouter API キー                          | ✗    | OpenRouter モデルを使用する場合にのみ必須です                                                                 |
 | `PORT`                        | API サーバーのポート（デフォルト：8001）                        | ✗    | API とフロントエンドを同じマシンでホストする場合、`NEXT_PUBLIC_SERVER_BASE_URL`のポートを適宜変更してください |
-| `NEXT_PUBLIC_SERVER_BASE_URL` | API サーバーのベース URL（デフォルト：`http://localhost:8001`） | ✗    |                                                                                                               |
+| `SERVER_BASE_URL`             | API サーバーのベース URL（デフォルト：`http://localhost:8001`） | ✗    |                                                                                                               |
 
 ### 設定ファイル
 
@@ -297,8 +299,8 @@ DeepWikiでは、複数のLLMプロバイダーをサポートする柔軟なプ
 
 ### サポートされているプロバイダーとモデル
 
-- **Google**: デフォルトは `gemini-2.0-flash`、また `gemini-1.5-flash`、`gemini-1.0-pro` などもサポート
-- **OpenAI**: デフォルトは `gpt-4o`、また `o4-mini` などもサポート
+- **Google**: デフォルトは `gemini-2.5-flash`、また `gemini-2.5-flash-lite`、`gemini-2.5-pro` などもサポート
+- **OpenAI**: デフォルトは `gpt-5-nano`、また `gpt-5`、 `4o` などもサポート
 - **OpenRouter**: Claude、Llama、Mistralなど、統一APIを通じて複数のモデルにアクセス
 - **Ollama**: `llama3` などのローカルで実行するオープンソースモデルをサポート
 
@@ -313,7 +315,7 @@ OPENAI_API_KEY=あなたのOpenAI鍵            # OpenAIモデルに必要
 OPENROUTER_API_KEY=あなたのOpenRouter鍵    # OpenRouterモデルに必要
 
 # OpenAI APIベースURL設定
-OPENAI_API_BASE=https://カスタムAPIエンドポイント.com/v1  # オプション、カスタムOpenAI APIエンドポイント用
+OPENAI_BASE_URL=https://カスタムAPIエンドポイント.com/v1  # オプション、カスタムOpenAI APIエンドポイント用
 ```
 
 ### サービスプロバイダー向けのカスタムモデル選択
@@ -442,3 +444,4 @@ _DeepWiki の動作を見る！_
 ## ⭐ スター履歴
 
 [![スター履歴チャート](https://api.star-history.com/svg?repos=AsyncFuncAI/deepwiki-open&type=Date)](https://star-history.com/#AsyncFuncAI/deepwiki-open&Date)
+

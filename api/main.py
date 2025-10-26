@@ -1,4 +1,3 @@
-import uvicorn
 import os
 import sys
 import logging
@@ -7,29 +6,43 @@ from dotenv import load_dotenv
 # Load environment variables from .env file
 load_dotenv()
 
-# --- Unified Logging Configuration ---
-# Determine the project's base directory (assuming main.py is in 'api' subdirectory)
-# Adjust if your structure is different, e.g., if main.py is at the root.
-# This assumes 'api/main.py', so logs will be in 'api/logs/application.log'
-LOG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
-os.makedirs(LOG_DIR, exist_ok=True)
-LOG_FILE_PATH = os.path.join(LOG_DIR, "application.log")
+from api.logging_config import setup_logging
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s - %(lineno)d %(filename)s:%(funcName)s - %(levelname)s - %(message)s",
-    handlers=[
-        logging.FileHandler(LOG_FILE_PATH),
-        logging.StreamHandler()  # Also keep logging to console
-    ],
-    force=True  # Ensure this configuration takes precedence and clears any existing handlers
-)
-
-# Get a logger for this main module (optional, but good practice)
+# Configure logging
+setup_logging()
 logger = logging.getLogger(__name__)
+
+# Configure watchfiles logger to show file paths
+watchfiles_logger = logging.getLogger("watchfiles.main")
+watchfiles_logger.setLevel(logging.DEBUG)  # Enable DEBUG to see file paths
 
 # Add the current directory to the path so we can import the api package
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+# Apply watchfiles monkey patch BEFORE uvicorn import
+is_development = os.environ.get("NODE_ENV") != "production"
+if is_development:
+    import watchfiles
+    current_dir = os.path.dirname(os.path.abspath(__file__))
+    logs_dir = os.path.join(current_dir, "logs")
+    
+    original_watch = watchfiles.watch
+    def patched_watch(*args, **kwargs):
+        # Only watch the api directory but exclude logs subdirectory
+        # Instead of watching the entire api directory, watch specific subdirectories
+        api_subdirs = []
+        for item in os.listdir(current_dir):
+            item_path = os.path.join(current_dir, item)
+            if os.path.isdir(item_path) and item != "logs":
+                api_subdirs.append(item_path)
+        
+        # Also add Python files in the api root directory
+        api_subdirs.append(current_dir + "/*.py")
+        
+        return original_watch(*api_subdirs, **kwargs)
+    watchfiles.watch = patched_watch
+
+import uvicorn
 
 # Check for required environment variables
 required_env_vars = ['GOOGLE_API_KEY', 'OPENAI_API_KEY']
@@ -37,6 +50,15 @@ missing_vars = [var for var in required_env_vars if not os.environ.get(var)]
 if missing_vars:
     logger.warning(f"Missing environment variables: {', '.join(missing_vars)}")
     logger.warning("Some functionality may not work correctly without these variables.")
+
+# Configure Google Generative AI
+import google.generativeai as genai
+from api.config import GOOGLE_API_KEY
+
+if GOOGLE_API_KEY:
+    genai.configure(api_key=GOOGLE_API_KEY)
+else:
+    logger.warning("GOOGLE_API_KEY not configured")
 
 if __name__ == "__main__":
     # Get port from environment variable or use default
@@ -52,5 +74,6 @@ if __name__ == "__main__":
         "api.api:app",
         host="0.0.0.0",
         port=port,
-        reload=True
+        reload=is_development,
+        reload_excludes=["**/logs/*", "**/__pycache__/*", "**/*.pyc"] if is_development else None,
     )

@@ -1,6 +1,5 @@
 """OpenRouter ModelClient integration."""
 
-import os
 from typing import Dict, Sequence, Optional, Any, List
 import logging
 import json
@@ -45,9 +44,10 @@ class OpenRouterClient(ModelClient):
 
     def init_sync_client(self):
         """Initialize the synchronous OpenRouter client."""
-        api_key = os.environ.get("OPENROUTER_API_KEY")
+        from api.config import OPENROUTER_API_KEY
+        api_key = OPENROUTER_API_KEY
         if not api_key:
-            log.warning("OPENROUTER_API_KEY not found in environment variables")
+            log.warning("OPENROUTER_API_KEY not configured")
 
         # OpenRouter doesn't have a dedicated client library, so we'll use requests directly
         return {
@@ -57,9 +57,10 @@ class OpenRouterClient(ModelClient):
 
     def init_async_client(self):
         """Initialize the asynchronous OpenRouter client."""
-        api_key = os.environ.get("OPENROUTER_API_KEY")
+        from api.config import OPENROUTER_API_KEY
+        api_key = OPENROUTER_API_KEY
         if not api_key:
-            log.warning("OPENROUTER_API_KEY not found in environment variables")
+            log.warning("OPENROUTER_API_KEY not configured")
 
         # For async, we'll use aiohttp
         return {
@@ -115,7 +116,7 @@ class OpenRouterClient(ModelClient):
 
         # Check if API key is set
         if not self.async_client.get("api_key"):
-            error_msg = "OPENROUTER_API_KEY not found in environment variables. Please set this environment variable to use OpenRouter."
+            error_msg = "OPENROUTER_API_KEY not configured. Please set this environment variable to use OpenRouter."
             log.error(error_msg)
             # Instead of raising an exception, return a generator that yields the error message
             # This allows the error to be displayed to the user in the streaming response
@@ -319,7 +320,8 @@ class OpenRouterClient(ModelClient):
                                     yield "Error: No response content from OpenRouter API"
 
                             return content_generator()
-                    except aiohttp.ClientError as e_client:
+                    except aiohttp.ClientError as e:
+                        e_client = e
                         log.error(f"Connection error with OpenRouter API: {str(e_client)}")
 
                         # Return a generator that yields the error message
@@ -327,7 +329,8 @@ class OpenRouterClient(ModelClient):
                             yield f"Connection error with OpenRouter API: {str(e_client)}. Please check your internet connection and that the OpenRouter API is accessible."
                         return connection_error_generator()
 
-            except RequestException as e_req:
+            except RequestException as e:
+                e_req = e
                 log.error(f"Error calling OpenRouter API asynchronously: {str(e_req)}")
 
                 # Return a generator that yields the error message
@@ -335,7 +338,8 @@ class OpenRouterClient(ModelClient):
                     yield f"Error calling OpenRouter API: {str(e_req)}"
                 return request_error_generator()
 
-            except Exception as e_unexp:
+            except Exception as e:
+                e_unexp = e
                 log.error(f"Unexpected error calling OpenRouter API asynchronously: {str(e_unexp)}")
 
                 # Return a generator that yields the error message
